@@ -40,6 +40,12 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable t) {
             // 무시 — 알람 기능만 못 쓰게 될 뿐, 앱은 정상적으로 열림
         }
+        // 구글 드라이브 연동(2026-12-22) — 이것도 실패해도 앱은 열려야 함
+        try {
+            registerPlugin(DriveAuthPlugin.class);
+        } catch (Throwable t) {
+            // 무시
+        }
         super.onCreate(savedInstanceState);
         // 개발 중 계속 새 APK를 설치해서 테스트하는데, 안드로이드는 APK를 새로
         // 설치해도 앱 데이터/캐시는 그대로 유지해서 웹뷰가 예전 index.html을

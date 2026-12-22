@@ -3408,6 +3408,18 @@
         </div>
       </div>
 
+      <div id="sd-drive" style="display:none">
+        <div class="card">
+          <div id="drive-status" style="font-weight:600"></div>
+          <p class="shift-color-hint">오늘부터 60일치 근무 이름과 배치된 할 일을, 내 구글 드라이브의 "교대시간" 폴더에 파일 하나(schedule.json)로 올려요. 일정이 바뀌면 자동으로 다시 덮어써요. 앱이 만든 파일만 다루고, 드라이브의 다른 파일은 볼 수 없어요.</p>
+          <button type="button" class="btn btn-secondary" id="btn-drive-connect" style="width:100%;margin-top:14px">구글 계정으로 로그인해서 연동</button>
+          <button type="button" class="btn btn-secondary" id="btn-drive-now" style="width:100%;margin-top:14px">지금 보내기</button>
+          <button type="button" class="btn btn-secondary" id="btn-drive-off" style="width:100%;margin-top:14px">연동 끄기</button>
+          <div id="drive-msg" class="onboard-warn"></div>
+          <p class="shift-color-hint">자동 전송은 앱을 열거나 일정을 바꿀 때 이뤄져요. 앱을 며칠 안 열면 그동안은 갱신되지 않아요.</p>
+        </div>
+      </div>
+
       <!-- 도움말(2026-07-19 추가) — 정적 안내 문구만 있어서 openSettingsDetail()에
            별도 분기 없이 그냥 보여주기만 함. -->
       <div id="sd-help" style="display:none">
@@ -4172,6 +4184,7 @@
       // 이 타이머 안에서 뭐가 잘못돼도 앱 동작 자체는 멈추면 안 됨(알람 쪽과
       // 같은 방어 원칙).
       try { pushAllWidgets(); } catch (e) {}
+      try { scheduleDriveSync(); } catch (e) {}
     }, 150);
   }
 
@@ -7050,6 +7063,7 @@
         return n ? n + '개 켜짐' : '';
       }},
       { key: 'data', icon: SETTINGS_ICONS.data, label: '데이터 백업', getValue: function() { return ''; }},
+      { key: 'drive', icon: SETTINGS_ICONS.data, label: '구글 드라이브 연동', getValue: function() { return (state && state.driveSync && state.driveSync.enabled) ? '켜짐' : ''; }},
       { key: 'help', icon: SETTINGS_ICONS.help, label: '도움말', getValue: function() { return ''; }},
       { key: 'feedback', icon: SETTINGS_ICONS.feedback, label: '피드백 보내기', getValue: function() { return ''; },
         // 이 항목만 상세 화면(sd-feedback)을 여는 대신 구글 폼을 새 탭/브라우저로
@@ -7065,7 +7079,7 @@
     var GROUPS = [
       { label: '근무', keys: ['cycle', 'colors', 'alarms'] },
       { label: '화면', keys: ['weekstart', 'theme', 'donedisplay', 'hometab'] },
-      { label: '기타', keys: ['teams', 'data'] },
+      { label: '기타', keys: ['teams', 'data', 'drive'] },
       { label: '정보', keys: ['help', 'feedback'] },
     ];
 
@@ -7199,10 +7213,10 @@
     document.getElementById('settings-list-view').style.display = 'none';
     document.getElementById('settings-detail-view').style.display = '';
 
-    var titles = { cycle: '내 근무', colors: '근무 편집', weekstart: '주 시작 요일', theme: '테마', teams: '팀 근무', alarms: '근무유형별 알람', data: '데이터 백업', help: '도움말', donedisplay: '완료된 항목', hometab: '시작 화면' };
+    var titles = { cycle: '내 근무', colors: '근무 편집', weekstart: '주 시작 요일', theme: '테마', teams: '팀 근무', alarms: '근무유형별 알람', data: '데이터 백업', drive: '구글 드라이브 연동', help: '도움말', donedisplay: '완료된 항목', hometab: '시작 화면' };
     document.getElementById('settings-detail-title').textContent = titles[key] || '';
 
-    ['sd-cycle','sd-colors','sd-weekstart','sd-theme','sd-teams','sd-alarms','sd-data','sd-help','sd-donedisplay','sd-hometab'].forEach(function(id) {
+    ['sd-cycle','sd-colors','sd-weekstart','sd-theme','sd-teams','sd-alarms','sd-data','sd-drive','sd-help','sd-donedisplay','sd-hometab'].forEach(function(id) {
       document.getElementById(id).style.display = 'none';
     });
     document.getElementById('sd-' + key).style.display = '';
@@ -7237,6 +7251,8 @@
       renderTeamSettings();
     } else if (key === 'alarms') {
       renderShiftAlarmSettings();
+    } else if (key === 'drive') {
+      renderDriveSettings();
     } else if (key === 'data') {
       document.getElementById('data-io-msg').textContent = '';
     } else if (key === 'donedisplay') {
@@ -8175,6 +8191,256 @@
   // 위젯이 하나 더 늘 때마다 아래 각 저장 시점에서 일일이 또 호출을 추가하지
   // 않도록, 위젯 관련 push는 전부 이 함수 하나로 모음(호출부는 pushAllWidgets()
   // 하나만 부르면 됨).
+  // ── 구글 드라이브로 일정 내보내기(2026-12-22) ──
+  // 다른 도구(Claude Duet 등)가 사용자의 드라이브에서 이 파일을 읽어 근무·할 일을
+  // 알 수 있게 함. 드라이브의 "교대시간" 폴더에 schedule.json 한 개를 만들고 계속
+  // 덮어씀. 권한은 "이 앱이 만든 파일만"(drive.file). 숨김 앱 전용 폴더(appDataFolder)는
+  // 다른 앱이 못 읽어서 일부러 안 씀. 근무 시작·끝 시간은 앱에 없어서(2026-12-22
+  // 사용자 결정) 근무 이름만 보냄. 근무·할 일 계산은 위젯과 같은 함수를 그대로 씀.
+  // 네이티브(DriveAuthPlugin)는 로그인·접근 토큰만 담당 — 업로드는 JS가 직접 함.
+  const DRIVE_EXPORT_DAYS = 60;
+  const DRIVE_FOLDER_NAME = '교대시간';
+  const DRIVE_FILE_NAME = 'schedule.json';
+  const DRIVE_MIN_GAP_MS = 60 * 1000;          // 연달아 저장해도 최소 1분 간격
+  const DRIVE_DAILY_MS = 20 * 60 * 60 * 1000;  // 앱을 열었을 때 20시간 넘게 지났으면 한 번 더
+
+  function getDriveAuth() {
+    if (!isNativeApp() || !window.Capacitor || !window.Capacitor.registerPlugin) return null;
+    if (!window.__driveAuthPlugin) {
+      window.__driveAuthPlugin = window.Capacitor.registerPlugin('DriveAuth', {});
+    }
+    return window.__driveAuthPlugin;
+  }
+
+  function driveSyncState() {
+    if (!state.driveSync) state.driveSync = { enabled: false };
+    return state.driveSync;
+  }
+
+  // 오늘부터 DRIVE_EXPORT_DAYS일치. generatedAt은 비교에서 빼려고 맨 마지막에 붙임.
+  function buildDriveExportPayload() {
+    const WD = ['일', '월', '화', '수', '목', '금', '토'];
+    const todayMid = todayMidnight();
+    const hasCycle = !!(state && state.cycleDays && state.baseDate);
+    const baseMid = hasCycle ? parseLocalDate(state.baseDate) : null;
+    const days = [];
+    const shiftNames = {};
+    for (let i = 0; i < DRIVE_EXPORT_DAYS; i++) {
+      const d = new Date(todayMid.getFullYear(), todayMid.getMonth(), todayMid.getDate() + i);
+      const dateStr = formatDateStr(d);
+      let shiftName = '';
+      if (hasCycle) {
+        const diff = Math.round((d - baseMid) / 86400000);
+        const dayIdx0 = ((diff % state.cycleDays) + state.cycleDays) % state.cycleDays;
+        shiftName = getEffectiveShiftName(dateStr, dayIdx0).name || '';
+      }
+      if (shiftName) shiftNames[shiftName] = true;
+      const holiday = getKoreanHoliday(dateStr);
+      let todos = getRepeatTodosForDate(dateStr).map(function (ev) { return { ev: ev, done: isRepeatDoneOn(ev.id, dateStr), repeat: true }; })
+        .concat(getEventsForDate(dateStr).map(function (ev) { return { ev: ev, done: isOnetimeDoneOnDate(ev, dateStr), repeat: false }; }));
+      todos = sortTodosForDisplay(todos, function (t) { return t.ev; });
+      days.push({
+        date: dateStr,
+        weekday: WD[d.getDay()],
+        shift: shiftName,
+        holiday: holiday ? holiday.name : '',
+        todos: todos.map(function (t) {
+          return { text: t.ev.text, done: !!t.done, important: !!t.ev.important, repeat: t.repeat };
+        })
+      });
+    }
+    const unplaced = (state.inbox || []).map(function (it) {
+      const o = { text: it.text };
+      if (it.targetMonth) o.targetMonth = it.targetMonth;
+      return o;
+    });
+    return {
+      schemaVersion: 1,
+      app: '교대시간',
+      note: '날짜별 근무 이름과 배치된 할 일. 근무 시작·끝 시간은 앱에 없어서 포함하지 않음. unplaced는 아직 날짜를 정하지 않은 할 일.',
+      rangeDays: DRIVE_EXPORT_DAYS,
+      shiftTypes: Object.keys(shiftNames),
+      days: days,
+      unplaced: unplaced,
+      generatedAt: new Date().toISOString()
+    };
+  }
+
+  async function driveFetch(token, url, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {});
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const err = new Error('drive_http_' + res.status);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  }
+
+  async function driveEnsureFolder(token, ds) {
+    if (ds.folderId) return ds.folderId;
+    const q = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and name='" + DRIVE_FOLDER_NAME + "' and trashed=false");
+    const found = await driveFetch(token, 'https://www.googleapis.com/drive/v3/files?q=' + q + '&fields=files(id)&spaces=drive');
+    if (found.files && found.files.length) {
+      ds.folderId = found.files[0].id;
+      return ds.folderId;
+    }
+    const made = await driveFetch(token, 'https://www.googleapis.com/drive/v3/files?fields=id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: DRIVE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' })
+    });
+    ds.folderId = made.id;
+    return ds.folderId;
+  }
+
+  async function driveCreateFile(token, ds, json) {
+    const folderId = await driveEnsureFolder(token, ds);
+    const boundary = 'gyodae' + Date.now().toString(36);
+    const meta = JSON.stringify({ name: DRIVE_FILE_NAME, mimeType: 'application/json', parents: [folderId] });
+    const body = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+      '\r\n--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + json +
+      '\r\n--' + boundary + '--';
+    const made = await driveFetch(token, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+      body: body
+    });
+    ds.fileId = made.id;
+  }
+
+  let driveSyncRunning = false;
+  let driveSyncTimer = null;
+  let driveLastPayloadKey = '';
+
+  // force=true(지금 보내기 버튼)면 바뀐 게 없어도 보냄. 성공이면 true.
+  async function syncToDrive(force) {
+    const ds = driveSyncState();
+    if (!ds.enabled || driveSyncRunning) return false;
+    const auth = getDriveAuth();
+    if (!auth) return false;
+    driveSyncRunning = true;
+    try {
+      const payload = buildDriveExportPayload();
+      const key = JSON.stringify(Object.assign({}, payload, { generatedAt: '' }));
+      if (!force && key === driveLastPayloadKey && ds.lastSyncAt && Date.now() - ds.lastSyncAt < DRIVE_DAILY_MS) {
+        return true;
+      }
+      const tok = await auth.getToken();
+      const token = tok && tok.accessToken;
+      if (!token) throw new Error('no_token');
+      const json = JSON.stringify(payload, null, 1);
+      if (ds.fileId) {
+        try {
+          await driveFetch(token, 'https://www.googleapis.com/upload/drive/v3/files/' + ds.fileId + '?uploadType=media', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+            body: json
+          });
+        } catch (e) {
+          if (e.status === 404) { ds.fileId = ''; ds.folderId = ''; await driveCreateFile(token, ds, json); }
+          else throw e;
+        }
+      } else {
+        await driveCreateFile(token, ds, json);
+      }
+      driveLastPayloadKey = key;
+      ds.lastSyncAt = Date.now();
+      ds.lastError = '';
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      return true;
+    } catch (e) {
+      const msg = String((e && (e.message || e.status)) || e);
+      ds.lastError = msg.indexOf('needs_consent') >= 0 ? '다시 로그인이 필요해요' : msg;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e2) {}
+      return false;
+    } finally {
+      driveSyncRunning = false;
+    }
+  }
+
+  // 저장이 일어날 때마다 부름 — 잠깐 모았다가(20초) 한 번만, 최소 1분 간격으로.
+  function scheduleDriveSync() {
+    const ds = state && state.driveSync;
+    if (!ds || !ds.enabled || !isNativeApp()) return;
+    if (driveSyncTimer) clearTimeout(driveSyncTimer);
+    const wait = Math.max(20000, DRIVE_MIN_GAP_MS - (Date.now() - (ds.lastSyncAt || 0)));
+    driveSyncTimer = setTimeout(function () {
+      driveSyncTimer = null;
+      syncToDrive(false).catch(function () {});
+    }, wait);
+  }
+
+  // 앱을 켜거나 다시 열었을 때: 마지막 전송이 오래됐으면 한 번 보냄.
+  function maybeDailyDriveSync() {
+    const ds = state && state.driveSync;
+    if (!ds || !ds.enabled || !isNativeApp()) return;
+    if (!ds.lastSyncAt || Date.now() - ds.lastSyncAt > DRIVE_DAILY_MS) {
+      syncToDrive(true).catch(function () {});
+    }
+  }
+
+  function renderDriveSettings() {
+    const ds = driveSyncState();
+    const statusEl = document.getElementById('drive-status');
+    const btnConnect = document.getElementById('btn-drive-connect');
+    const btnNow = document.getElementById('btn-drive-now');
+    const btnOff = document.getElementById('btn-drive-off');
+    const msgEl = document.getElementById('drive-msg');
+    if (!isNativeApp()) {
+      statusEl.textContent = '설치된 안드로이드 앱에서만 쓸 수 있어요.';
+      btnConnect.style.display = 'none'; btnNow.style.display = 'none'; btnOff.style.display = 'none';
+      return;
+    }
+    btnConnect.style.display = ds.enabled ? 'none' : '';
+    btnNow.style.display = ds.enabled ? '' : 'none';
+    btnOff.style.display = ds.enabled ? '' : 'none';
+    if (!ds.enabled) {
+      statusEl.textContent = '연동 안 됨';
+    } else if (ds.lastSyncAt) {
+      const d = new Date(ds.lastSyncAt);
+      statusEl.textContent = '연동 중 · 마지막 전송 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' +
+        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    } else {
+      statusEl.textContent = '연동 중 · 아직 전송 전';
+    }
+    msgEl.textContent = (ds.enabled && ds.lastError) ? ('문제: ' + ds.lastError) : '';
+  }
+
+  function setupDriveSettings() {
+    document.getElementById('btn-drive-connect').addEventListener('click', async function () {
+      const auth = getDriveAuth();
+      const msgEl = document.getElementById('drive-msg');
+      if (!auth) return;
+      msgEl.textContent = '구글 로그인 중…';
+      try {
+        await auth.signIn();
+        const ds = driveSyncState();
+        ds.enabled = true; ds.fileId = ''; ds.folderId = ''; ds.lastError = '';
+        saveState();
+        msgEl.textContent = '보내는 중…';
+        const ok = await syncToDrive(true);
+        renderDriveSettings();
+        if (ok) document.getElementById('drive-msg').textContent = '드라이브의 "교대시간" 폴더에 올렸어요.';
+      } catch (e) {
+        msgEl.textContent = (e && e.message === 'cancelled') ? '로그인을 취소했어요.' : ('로그인에 실패했어요: ' + ((e && e.message) || e));
+      }
+    });
+    document.getElementById('btn-drive-now').addEventListener('click', async function () {
+      document.getElementById('drive-msg').textContent = '보내는 중…';
+      const ok = await syncToDrive(true);
+      renderDriveSettings();
+      if (ok) document.getElementById('drive-msg').textContent = '보냈어요.';
+    });
+    document.getElementById('btn-drive-off').addEventListener('click', function () {
+      if (!confirm('드라이브 연동을 끌까요? 이미 올라간 파일은 지워지지 않아요.')) return;
+      state.driveSync = { enabled: false };
+      saveState();
+      renderDriveSettings();
+    });
+  }
+
   function pushAllWidgets() {
     pushMonthCalendarToWidget();
     pushScheduleToWidget();
@@ -11258,7 +11524,9 @@
   // visibilitychange 이벤트가 뜨므로, 그때마다 다시 동기화. 네이티브 플러그인을
   // 새로 추가할 필요 없이 표준 웹 API만으로 해결됨. 달력 위젯도 같은 시점에 새로고침
   // (날짜가 바뀌었거나 달이 넘어갔을 수 있으니).
+  try { setupDriveSettings(); } catch (e) {}
   if (isNativeApp()) {
+    setTimeout(function () { try { maybeDailyDriveSync(); } catch (e) {} }, 6000);
     // 앱을 켜 둔 채 자정을 넘긴 경우(2026-11-17) — 다시 화면에 나타날 때
     // 날짜가 바뀌었으면 달력·오늘 탭을 새 날짜 기준으로 다시 그림.
     let lastShownDay = formatDateStr(todayMidnight());
@@ -11275,6 +11543,7 @@
         // 추가하고 바로 체크한 항목은 그 체크가 새로 만들어질 일정 id를 가리킴.
         syncWidgetDatedItems().then(syncWidgetTodayToggles);
         pushAllWidgets();
+        maybeDailyDriveSync();
         syncWidgetNavTarget();
         if (document.getElementById('inbox-overlay').classList.contains('open')) {
           renderInboxList();
