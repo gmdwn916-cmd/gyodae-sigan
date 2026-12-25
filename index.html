@@ -3411,7 +3411,7 @@
       <div id="sd-drive" style="display:none">
         <div class="card">
           <div id="drive-status" style="font-weight:600"></div>
-          <p class="shift-color-hint">오늘부터 60일치 근무 이름과 배치된 할 일을, 내 구글 드라이브의 "교대시간" 폴더에 파일(schedule.json)과 "근무와 할 일" 시트로 올려요. 일정이 바뀌면 자동으로 다시 덮어써요. 같은 폴더의 "받은 할 일" 시트에 클로드 같은 다른 도구가 적어 둔 할 일은 앱을 열 때 가져와요. 앱이 만든 파일만 다루고, 드라이브의 다른 파일은 볼 수 없어요.</p>
+          <p class="shift-color-hint">오늘부터 120일치 근무 이름과 배치된 할 일을, 내 구글 드라이브의 "교대시간" 폴더에 파일(schedule.json)과 "근무와 할 일" 시트로 올려요. 일정이 바뀌면 자동으로 다시 덮어써요. 같은 폴더의 "받은 할 일" 시트에 클로드 같은 다른 도구가 적어 둔 할 일과 근무 변경은 앱을 열 때 가져와요. 앱이 만든 파일만 다루고, 드라이브의 다른 파일은 볼 수 없어요.</p>
           <button type="button" class="btn btn-secondary" id="btn-drive-connect" style="width:100%;margin-top:14px">구글 계정으로 로그인해서 연동</button>
           <button type="button" class="btn btn-secondary" id="btn-drive-now" style="width:100%;margin-top:14px">지금 주고받기</button>
           <button type="button" class="btn btn-secondary" id="btn-drive-off" style="width:100%;margin-top:14px">연동 끄기</button>
@@ -8200,7 +8200,7 @@
   // 다른 앱이 못 읽어서 일부러 안 씀. 근무 시작·끝 시간은 앱에 없어서(2026-12-22
   // 사용자 결정) 근무 이름만 보냄. 근무·할 일 계산은 위젯과 같은 함수를 그대로 씀.
   // 네이티브(DriveAuthPlugin)는 로그인·접근 토큰만 담당 — 업로드는 JS가 직접 함.
-  const DRIVE_EXPORT_DAYS = 60;
+  const DRIVE_EXPORT_DAYS = 120;
   const DRIVE_FOLDER_NAME = '교대시간';
   const DRIVE_FILE_NAME = 'schedule.json';
   const DRIVE_MIN_GAP_MS = 60 * 1000;          // 연달아 저장해도 최소 1분 간격
@@ -8330,6 +8330,8 @@
   //   추가  {"id":"c1","op":"add","text":"우유 사기","date":"2026-12-28"}  (date가 없으면 미배치, 맨 앞 !는 중요)
   //   체크  {"id":"c2","op":"check","target":"할 일 id","date":"2026-12-28","done":true}
   //   옮기기 {"id":"c3","op":"move","target":"할 일 id","date":"2026-12-28"}  (date가 없으면 미배치로)
+  //   근무  {"id":"c4","op":"shift","date":"2027-01-20","until":"2027-01-25","shift":"연가"}
+  //         (until이 없으면 하루, shift가 빈 글자면 원래 근무로 되돌림. "근무 일괄 수정"과 같은 날짜 예외로 저장)
   // 날짜·시각 칸을 따로 두면 시트가 멋대로 날짜 형식으로 바꿔버려서 JSON 한 칸으로 정함.
   // id는 줄마다 달라야 함(같은 id는 한 번만 반영). 지우기는 일부러 없음(되돌릴 수 없어서).
   //
@@ -8340,6 +8342,7 @@
   const DRIVE_SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
   const DRIVE_PULL_GAP_MS = 10 * 1000;
   const DRIVE_INBOX_TEXT_MAX = 200;
+  const DRIVE_INBOX_SHIFT_MAX_DAYS = 100; // 근무 변경 한 줄로 바꿀 수 있는 최대 날수(잘못 적은 줄이 달력 전체를 덮지 않게)
 
   function csvCell(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
 
@@ -8448,12 +8451,47 @@
     } catch (e) { return null; }
   }
 
+  // 근무 변경 한 줄(2026-12-26, 1.5.10) — 날짜 예외(shiftOverrides)만 건드림. 여러 날이면
+  // "근무 일괄 수정"처럼 같은 batchId를 붙여 달력에서 이어져 보이게 함. 처음 보는 이름이면
+  // 그 화면과 똑같이 adhocShiftNames에 남겨 "근무 편집" 목록에는 안 나오게 함(색은 기본색).
+  function applyDriveShiftOp(op, date) {
+    if (!date || typeof op.shift !== 'string' || !state.cycleDays || !state.baseDate) return false;
+    const until = typeof op.until === 'string' && op.until.trim() ? op.until.trim() : date;
+    if (!isRealDateStr(until) || until < date) return false;
+    const name = op.shift.replace(/\s+/g, ' ').trim().slice(0, 20);
+    const dates = [];
+    const d = parseLocalDate(date);
+    while (formatDateStr(d) <= until) {
+      dates.push(formatDateStr(d));
+      if (dates.length > DRIVE_INBOX_SHIFT_MAX_DAYS) return false;
+      d.setDate(d.getDate() + 1);
+    }
+    const isNewName = !!name && getAllShiftTypeNames().indexOf(name) === -1;
+    state.shiftOverrides = (Array.isArray(state.shiftOverrides) ? state.shiftOverrides : [])
+      .filter(function (o) { return dates.indexOf(o.date) === -1; });
+    if (name) {
+      const batchId = dates.length > 1 ? genId('shiftbatch') : '';
+      dates.forEach(function (ds) {
+        const o = { date: ds, shiftName: name };
+        if (batchId) o.batchId = batchId;
+        state.shiftOverrides.push(o);
+      });
+    }
+    if (isNewName) {
+      if (!Array.isArray(state.adhocShiftNames)) state.adhocShiftNames = [];
+      if (state.adhocShiftNames.indexOf(name) === -1) state.adhocShiftNames.push(name);
+    }
+    return true;
+  }
+
   // 한 줄을 state에 반영. 실제로 반영됐으면 true.
   function applyDriveInboxOp(op) {
     if (!Array.isArray(state.events)) state.events = [];
     if (!Array.isArray(state.inbox)) state.inbox = [];
     const date = typeof op.date === 'string' ? op.date.trim() : '';
     if (date && !isRealDateStr(date)) return false;
+
+    if (op.op === 'shift') return applyDriveShiftOp(op, date);
 
     if (op.op === 'add') {
       if (typeof op.text !== 'string') return false;
@@ -8520,7 +8558,7 @@
     (state.driveInboxSeen || []).forEach(function (id) { seen[id] = true; });
     const ids = [];
     const results = (state.driveInboxResults || []).slice();
-    let fresh = 0, applied = 0;
+    let fresh = 0, applied = 0, shifts = 0;
     rows.forEach(function (row) {
       const op = parseDriveInboxRow(row);
       if (!op) return;
@@ -8532,6 +8570,7 @@
       let ok = false;
       try { ok = applyDriveInboxOp(op); } catch (e) {}
       if (ok) applied++;
+      if (ok && op.op === 'shift') shifts++;
       results.push({ id: op.id, ok: ok });
     });
     // 시트에 남아 있는 줄의 id만 기억하면 됨(시트에서 지워진 줄은 다시 올 일이 없음)
@@ -8547,6 +8586,8 @@
       if (document.getElementById('inbox-overlay').classList.contains('open')) renderInboxList();
       pushAllWidgets();
     }
+    // 근무가 바뀌면 이미 걸어 둔 근무유형별 알람도 새 근무대로 다시 걺(연가로 바꾼 날에 울리지 않게)
+    if (shifts) scheduleShiftAlarms().catch(function () {});
     return applied;
   }
 
@@ -8726,7 +8767,7 @@
       const got = await pullFromDrive(true); // 먼저 받아서, 받은 것까지 담아 보냄
       const ok = await syncToDrive(true);
       renderDriveSettings();
-      if (ok && got >= 0) document.getElementById('drive-msg').textContent = got ? ('보냈어요. 할 일 ' + got + '개를 받았어요.') : '보냈어요. 새로 받은 할 일은 없어요.';
+      if (ok && got >= 0) document.getElementById('drive-msg').textContent = got ? ('보냈어요. ' + got + '개를 받았어요.') : '보냈어요. 새로 받은 것은 없어요.';
     });
     document.getElementById('btn-drive-off').addEventListener('click', function () {
       if (!confirm('드라이브 연동을 끌까요? 이미 올라간 파일은 지워지지 않아요.')) return;
