@@ -3411,12 +3411,12 @@
       <div id="sd-drive" style="display:none">
         <div class="card">
           <div id="drive-status" style="font-weight:600"></div>
-          <p class="shift-color-hint">오늘부터 60일치 근무 이름과 배치된 할 일을, 내 구글 드라이브의 "교대시간" 폴더에 파일 하나(schedule.json)로 올려요. 일정이 바뀌면 자동으로 다시 덮어써요. 앱이 만든 파일만 다루고, 드라이브의 다른 파일은 볼 수 없어요.</p>
+          <p class="shift-color-hint">오늘부터 60일치 근무 이름과 배치된 할 일을, 내 구글 드라이브의 "교대시간" 폴더에 파일(schedule.json)과 "근무와 할 일" 시트로 올려요. 일정이 바뀌면 자동으로 다시 덮어써요. 같은 폴더의 "받은 할 일" 시트에 클로드 같은 다른 도구가 적어 둔 할 일은 앱을 열 때 가져와요. 앱이 만든 파일만 다루고, 드라이브의 다른 파일은 볼 수 없어요.</p>
           <button type="button" class="btn btn-secondary" id="btn-drive-connect" style="width:100%;margin-top:14px">구글 계정으로 로그인해서 연동</button>
-          <button type="button" class="btn btn-secondary" id="btn-drive-now" style="width:100%;margin-top:14px">지금 보내기</button>
+          <button type="button" class="btn btn-secondary" id="btn-drive-now" style="width:100%;margin-top:14px">지금 주고받기</button>
           <button type="button" class="btn btn-secondary" id="btn-drive-off" style="width:100%;margin-top:14px">연동 끄기</button>
           <div id="drive-msg" class="onboard-warn"></div>
-          <p class="shift-color-hint">자동 전송은 앱을 열거나 일정을 바꿀 때 이뤄져요. 앱을 며칠 안 열면 그동안은 갱신되지 않아요.</p>
+          <p class="shift-color-hint">앱을 열거나 일정을 바꿀 때 자동으로 주고받아요. 앱을 며칠 안 열면 그동안은 보내지도 받지도 않아요.</p>
         </div>
       </div>
 
@@ -7756,6 +7756,28 @@
   // 임시 보관함에 쌓아두고 곧바로 자기 화면을 그 상태로 다시 그림 — 여기서는
   // 그 최종 상태를 그대로 덮어쓰기만 하면 됨(토글이 아니라 "이 상태로 만들어라"
   // 라서 같은 요청이 실수로 중복 반영돼도 결과가 달라지지 않음).
+  // 할 일 하나를 "이 완료 상태로" 맞춤 — 오늘 위젯의 체크와 드라이브로 받은 체크
+  // (applyDriveInboxOps)가 같이 씀.
+  function setTodoDone(id, type, dateStr, done) {
+    if (type === 'repeat') {
+      if (!Array.isArray(state.done_log)) state.done_log = [];
+      const idx = state.done_log.findIndex(function (d) { return d.date === dateStr && d.id === id; });
+      if (done && idx === -1) state.done_log.push({ date: dateStr, id: id });
+      else if (!done && idx !== -1) state.done_log.splice(idx, 1);
+      return;
+    }
+    const ev = (state.events || []).find(function (e) { return e.id === id; });
+    if (!ev) return;
+    if (isMultiDay(ev)) {
+      // 기간 할 일은 doneThroughDate 기반 cascade라, 넘어온 날짜(오늘 위젯은 항상
+      // 오늘) 기준으로 이미 원하는 상태면 그대로 두고 아니면 한 번만 토글함.
+      const targetDate = dateStr || formatDateStr(new Date());
+      if (isOnetimeDoneOnDate(ev, targetDate) !== !!done) toggleOnetimeDone(ev, targetDate);
+    } else {
+      ev.done = !!done;
+    }
+  }
+
   function syncWidgetTodayToggles() { return runWidgetSyncExclusive(syncWidgetTodayTogglesImpl); }
   async function syncWidgetTodayTogglesImpl() {
     const bridge = getWidgetBridge();
@@ -7764,27 +7786,7 @@
       const res = await bridge.getPendingTodayToggles();
       const toggles = (res && res.toggles) || [];
       if (!toggles.length) return;
-      toggles.forEach(function (t) {
-        if (t.type === 'repeat') {
-          if (!Array.isArray(state.done_log)) state.done_log = [];
-          const idx = state.done_log.findIndex(function (d) { return d.date === t.date && d.id === t.id; });
-          if (t.done && idx === -1) state.done_log.push({ date: t.date, id: t.id });
-          else if (!t.done && idx !== -1) state.done_log.splice(idx, 1);
-        } else {
-          const ev = (state.events || []).find(function (e) { return e.id === t.id; });
-          if (ev) {
-            if (isMultiDay(ev)) {
-              // 기간 할 일은 doneThroughDate 기반 cascade라, 위젯이 넘긴
-              // 그 날짜(t.date, 오늘 위젯은 항상 오늘 날짜) 기준으로
-              // 이미 원하는 상태면 그대로 두고 아니면 한 번만 토글함.
-              const targetDate = t.date || formatDateStr(new Date());
-              if (isOnetimeDoneOnDate(ev, targetDate) !== !!t.done) toggleOnetimeDone(ev, targetDate);
-            } else {
-              ev.done = !!t.done;
-            }
-          }
-        }
-      });
+      toggles.forEach(function (t) { setTodoDone(t.id, t.type, t.date, t.done); });
       saveState();
       await bridge.clearPendingTodayToggles();
     } catch (e) {}
@@ -8245,12 +8247,13 @@
         shift: shiftName,
         holiday: holiday ? holiday.name : '',
         todos: todos.map(function (t) {
-          return { text: t.ev.text, done: !!t.done, important: !!t.ev.important, repeat: t.repeat };
+          return { id: t.ev.id, text: t.ev.text, done: !!t.done, important: !!t.ev.important, repeat: t.repeat };
         })
       });
     }
     const unplaced = (state.inbox || []).map(function (it) {
-      const o = { text: it.text };
+      const o = { id: it.id, text: it.text };
+      if (it.important) o.important = true;
       if (it.targetMonth) o.targetMonth = it.targetMonth;
       return o;
     });
@@ -8262,19 +8265,25 @@
       shiftTypes: Object.keys(shiftNames),
       days: days,
       unplaced: unplaced,
+      // 받은 할 일 시트(2026-12-26) — 어디에 적으면 되는지와, 최근에 받은 줄이
+      // 반영됐는지(ok)를 같이 알려줌.
+      inbox: { sheetId: (state.driveSync && state.driveSync.inboxId) || '', results: state.driveInboxResults || [] },
       generatedAt: new Date().toISOString()
     };
   }
 
   async function driveFetch(token, url, opts) {
     opts = opts || {};
-    opts.headers = Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {});
+    const asText = !!opts.asText;
+    opts = Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.headers || {}) });
+    delete opts.asText;
     const res = await fetch(url, opts);
     if (!res.ok) {
       const err = new Error('drive_http_' + res.status);
       err.status = res.status;
       throw err;
     }
+    if (asText) return res.text();
     return res.json();
   }
 
@@ -8310,11 +8319,289 @@
     ds.fileId = made.id;
   }
 
+  // ── 드라이브로 할 일 받기(2026-12-26) ──
+  // 클로드(채팅·위젯)가 만든 할 일을 앱으로 가져오는 길. 권한이 "이 앱이 만든
+  // 파일만"(drive.file)이라 시트는 반드시 앱이 만들고, 클로드는 그 시트 맨 아래에
+  // 줄을 덧붙이기만 함. 앱은 시트를 읽기만 하고 고치지 않음 — 동시에 써서 줄이
+  // 사라지는 사고를 막으려고 일부러 역할을 나눔. 어디까지 받았는지는
+  // state.driveInboxSeen(줄 id 목록)으로 기억함.
+  //
+  // "받은 할 일" 시트: A열에 한 줄에 하나씩 JSON 글자, B열은 사람이 볼 설명(앱은 안 봄).
+  //   추가  {"id":"c1","op":"add","text":"우유 사기","date":"2026-12-28"}  (date가 없으면 미배치, 맨 앞 !는 중요)
+  //   체크  {"id":"c2","op":"check","target":"할 일 id","date":"2026-12-28","done":true}
+  //   옮기기 {"id":"c3","op":"move","target":"할 일 id","date":"2026-12-28"}  (date가 없으면 미배치로)
+  // 날짜·시각 칸을 따로 두면 시트가 멋대로 날짜 형식으로 바꿔버려서 JSON 한 칸으로 정함.
+  // id는 줄마다 달라야 함(같은 id는 한 번만 반영). 지우기는 일부러 없음(되돌릴 수 없어서).
+  //
+  // "근무와 할 일" 시트: schedule.json과 같은 내용을 한 줄에 하루씩 담은 것. 클로드
+  // 위젯은 연결을 하나만 쓸 수 있어서, 읽기와 쓰기를 둘 다 시트로 하게 하려고 만듦.
+  const DRIVE_INBOX_NAME = '받은 할 일';
+  const DRIVE_BOARD_NAME = '근무와 할 일';
+  const DRIVE_SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+  const DRIVE_PULL_GAP_MS = 10 * 1000;
+  const DRIVE_INBOX_TEXT_MAX = 200;
+
+  function csvCell(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
+
+  // 따옴표 안의 쉼표·줄바꿈·큰따옴표("")까지 처리하는 작은 CSV 읽기
+  function parseCsv(text) {
+    const rows = [];
+    let row = [], cell = '', quoted = false;
+    const t = String(text || '').replace(/^\uFEFF/, '');
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (quoted) {
+        if (c === '"') {
+          if (t[i + 1] === '"') { cell += '"'; i++; } else quoted = false;
+        } else cell += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ',') { row.push(cell); cell = ''; }
+      else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else if (c !== '\r') cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+
+  async function driveFindSheet(token, ds, name) {
+    const folderId = await driveEnsureFolder(token, ds);
+    const q = encodeURIComponent("mimeType='" + DRIVE_SHEET_MIME + "' and name='" + name + "' and '" + folderId + "' in parents and trashed=false");
+    const found = await driveFetch(token, 'https://www.googleapis.com/drive/v3/files?q=' + q + '&fields=files(id)&orderBy=createdTime&spaces=drive');
+    return (found.files && found.files.length) ? found.files[0].id : '';
+  }
+
+  // CSV를 올리면서 구글 시트로 바꿔 만듦
+  async function driveCreateSheet(token, ds, name, csv) {
+    const folderId = await driveEnsureFolder(token, ds);
+    const boundary = 'gyodae' + Date.now().toString(36);
+    const meta = JSON.stringify({ name: name, mimeType: DRIVE_SHEET_MIME, parents: [folderId] });
+    const body = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+      '\r\n--' + boundary + '\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n' + csv +
+      '\r\n--' + boundary + '--';
+    const made = await driveFetch(token, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+      body: body
+    });
+    return made.id;
+  }
+
+  // 폴더가 지워졌으면(404) 폴더부터 다시 찾거나 만들어 한 번만 더 시도
+  async function driveWithFolderRetry(ds, fn) {
+    try { return await fn(); } catch (e) {
+      if (!e || e.status !== 404 || !ds.folderId) throw e;
+      ds.folderId = '';
+      return fn();
+    }
+  }
+
+  async function driveEnsureInbox(token, ds) {
+    if (ds.inboxId) return;
+    await driveWithFolderRetry(ds, async function () {
+      const found = await driveFindSheet(token, ds, DRIVE_INBOX_NAME);
+      // 앱을 새로 설치해서 "어디까지 받았는지" 기록이 없는데 예전 시트가 남아 있으면,
+      // 옛날 줄을 전부 다시 넣지 않게 지금 있는 줄은 받은 것으로 침.
+      if (found && !Array.isArray(state.driveInboxSeen)) ds.inboxBaseline = true;
+      ds.inboxId = found || await driveCreateSheet(token, ds, DRIVE_INBOX_NAME,
+        [csvCell('data'), csvCell('설명')].join(',') + '\r\n');
+    });
+    if (!Array.isArray(state.driveInboxSeen)) state.driveInboxSeen = [];
+  }
+
+  function buildDriveBoardCsv(payload) {
+    const head = { app: payload.app, schemaVersion: payload.schemaVersion, generatedAt: payload.generatedAt, inbox: payload.inbox };
+    return [head].concat(payload.days, [{ unplaced: payload.unplaced }])
+      .map(function (o) { return csvCell(JSON.stringify(o)); }).join('\r\n') + '\r\n';
+  }
+
+  async function drivePushBoard(token, ds, payload) {
+    const csv = buildDriveBoardCsv(payload);
+    if (!ds.boardId) ds.boardId = await driveWithFolderRetry(ds, function () { return driveFindSheet(token, ds, DRIVE_BOARD_NAME); });
+    if (ds.boardId) {
+      try {
+        await driveFetch(token, 'https://www.googleapis.com/upload/drive/v3/files/' + ds.boardId + '?uploadType=media', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'text/csv; charset=UTF-8' },
+          body: csv
+        });
+        return;
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        ds.boardId = '';
+      }
+    }
+    ds.boardId = await driveWithFolderRetry(ds, function () { return driveCreateSheet(token, ds, DRIVE_BOARD_NAME, csv); });
+  }
+
+  function isRealDateStr(d) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return false;
+    return formatDateStr(parseLocalDate(d)) === d;
+  }
+
+  // 시트 한 줄을 읽어서 쓸 수 있는 모양이면 돌려주고, 머리글이나 깨진 줄이면 null
+  function parseDriveInboxRow(row) {
+    const raw = (row && row[0] || '').trim();
+    if (raw[0] !== '{') return null;
+    try {
+      const op = JSON.parse(raw);
+      return (op && typeof op.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(op.id)) ? op : null;
+    } catch (e) { return null; }
+  }
+
+  // 한 줄을 state에 반영. 실제로 반영됐으면 true.
+  function applyDriveInboxOp(op) {
+    if (!Array.isArray(state.events)) state.events = [];
+    if (!Array.isArray(state.inbox)) state.inbox = [];
+    const date = typeof op.date === 'string' ? op.date.trim() : '';
+    if (date && !isRealDateStr(date)) return false;
+
+    if (op.op === 'add') {
+      if (typeof op.text !== 'string') return false;
+      const parsed = parseImportantPrefix(op.text.replace(/\s+/g, ' ').slice(0, DRIVE_INBOX_TEXT_MAX));
+      if (!parsed.text) return false;
+      const important = parsed.important || op.important === true;
+      const same = function (e) { return e.id === op.id; };
+      if (state.events.some(same) || state.inbox.some(same)) return true;
+      if (date) {
+        const ev = { id: op.id, date: date, endDate: date, text: parsed.text, done: false };
+        if (important) ev.important = true;
+        applyAutoTimeSlot(ev);
+        state.events.push(ev);
+      } else {
+        const it = { id: op.id, text: parsed.text, createdAt: Date.now() };
+        if (important) it.important = true;
+        state.inbox.push(it);
+      }
+      return true;
+    }
+
+    const target = typeof op.target === 'string' ? op.target : '';
+    if (!target) return false;
+    const ev = state.events.find(function (e) { return e.id === target; });
+
+    if (op.op === 'check') {
+      if (!ev || typeof op.done !== 'boolean') return false;
+      if (ev.repeat && !date) return false; // 반복 할 일은 어느 날짜 것인지 있어야 함
+      setTodoDone(target, ev.repeat ? 'repeat' : 'once', date, op.done);
+      return true;
+    }
+
+    if (op.op === 'move') {
+      const idx = state.inbox.findIndex(function (it) { return it.id === target; });
+      if (idx !== -1) {
+        if (!date) return true;
+        const item = state.inbox.splice(idx, 1)[0];
+        const placed = { id: item.id, date: date, endDate: date, text: item.text, done: false };
+        if (item.important) placed.important = true;
+        applyAutoTimeSlot(placed);
+        state.events.push(placed);
+        return true;
+      }
+      // 반복·기간 할 일은 날짜 하나로 옮길 수 없어서 건드리지 않음
+      if (!ev || ev.repeat || isMultiDay(ev)) return false;
+      if (date) {
+        ev.date = date;
+        ev.endDate = date;
+      } else {
+        if (ev.done) return false;
+        state.events.splice(state.events.indexOf(ev), 1);
+        const back = { id: ev.id, text: ev.text, createdAt: Date.now() };
+        if (ev.important) back.important = true;
+        state.inbox.push(back);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // 시트에서 읽은 줄들 중 처음 보는 것만 위에서부터 반영. 반영한 개수를 돌려줌.
+  function applyDriveInboxRows(rows, baseline) {
+    const seen = Object.create(null);
+    (state.driveInboxSeen || []).forEach(function (id) { seen[id] = true; });
+    const ids = [];
+    const results = (state.driveInboxResults || []).slice();
+    let fresh = 0, applied = 0;
+    rows.forEach(function (row) {
+      const op = parseDriveInboxRow(row);
+      if (!op) return;
+      if (seen[op.id]) { if (ids.indexOf(op.id) === -1) ids.push(op.id); return; }
+      seen[op.id] = true;
+      ids.push(op.id);
+      fresh++;
+      if (baseline) return;
+      let ok = false;
+      try { ok = applyDriveInboxOp(op); } catch (e) {}
+      if (ok) applied++;
+      results.push({ id: op.id, ok: ok });
+    });
+    // 시트에 남아 있는 줄의 id만 기억하면 됨(시트에서 지워진 줄은 다시 올 일이 없음)
+    state.driveInboxSeen = ids;
+    if (!fresh) return 0;
+    state.driveInboxResults = results.slice(-50);
+    saveState();
+    if (applied) {
+      renderInboxBadge();
+      renderToday();
+      renderGrid();
+      renderDDTodos();
+      if (document.getElementById('inbox-overlay').classList.contains('open')) renderInboxList();
+      pushAllWidgets();
+    }
+    return applied;
+  }
+
+  let drivePullRunning = false;
+  let driveLastPullTry = 0;
+
+  // 받은 할 일 시트를 읽어 반영. 앱을 켤 때·다시 열 때·"지금 주고받기"에서 부름.
+  // 반영한 개수를 돌려주고, 못 읽었으면 -1.
+  async function pullFromDrive(force) {
+    const ds = driveSyncState();
+    if (!ds.enabled || drivePullRunning) return -1;
+    if (!force && Date.now() - driveLastPullTry < DRIVE_PULL_GAP_MS) return -1;
+    const auth = getDriveAuth();
+    if (!auth) return -1;
+    drivePullRunning = true;
+    driveLastPullTry = Date.now();
+    try {
+      const tok = await auth.getToken();
+      const token = tok && tok.accessToken;
+      if (!token) throw new Error('no_token');
+      const hadInbox = !!ds.inboxId;
+      await driveEnsureInbox(token, ds);
+      let csv;
+      try {
+        csv = await driveFetch(token, 'https://www.googleapis.com/drive/v3/files/' + ds.inboxId + '/export?mimeType=text%2Fcsv', { asText: true });
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        // 사용자가 시트를 지웠으면 새로 만듦
+        ds.inboxId = '';
+        await driveEnsureInbox(token, ds);
+        csv = '';
+      }
+      if (state.driveSync !== ds) return -1; // 읽는 사이에 연동을 껐음
+      const n = applyDriveInboxRows(parseCsv(csv), !!ds.inboxBaseline);
+      delete ds.inboxBaseline;
+      ds.lastPullAt = Date.now();
+      ds.lastPullError = '';
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      if (!hadInbox) scheduleDriveSync(); // 새 시트의 위치를 내보내는 파일에도 적어 둠
+      return n;
+    } catch (e) {
+      const msg = String((e && (e.message || e.status)) || e);
+      ds.lastPullError = msg.indexOf('needs_consent') >= 0 ? '다시 로그인이 필요해요' : msg;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e2) {}
+      return -1;
+    } finally {
+      drivePullRunning = false;
+    }
+  }
+
   let driveSyncRunning = false;
   let driveSyncTimer = null;
   let driveLastPayloadKey = '';
 
-  // force=true(지금 보내기 버튼)면 바뀐 게 없어도 보냄. 성공이면 true.
+  // force=true(지금 주고받기 버튼)면 바뀐 게 없어도 보냄. 성공이면 true.
   async function syncToDrive(force) {
     const ds = driveSyncState();
     if (!ds.enabled || driveSyncRunning) return false;
@@ -8345,6 +8632,7 @@
       } else {
         await driveCreateFile(token, ds, json);
       }
+      await drivePushBoard(token, ds, payload);
       driveLastPayloadKey = key;
       ds.lastSyncAt = Date.now();
       ds.lastError = '';
@@ -8400,12 +8688,16 @@
       statusEl.textContent = '연동 안 됨';
     } else if (ds.lastSyncAt) {
       const d = new Date(ds.lastSyncAt);
-      statusEl.textContent = '연동 중 · 마지막 전송 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' +
-        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      const fmt = function (x) {
+        return (x.getMonth() + 1) + '월 ' + x.getDate() + '일 ' +
+          String(x.getHours()).padStart(2, '0') + ':' + String(x.getMinutes()).padStart(2, '0');
+      };
+      statusEl.textContent = '연동 중 · 보냄 ' + fmt(d) + (ds.lastPullAt ? ' · 받음 ' + fmt(new Date(ds.lastPullAt)) : '');
     } else {
       statusEl.textContent = '연동 중 · 아직 전송 전';
     }
-    msgEl.textContent = (ds.enabled && ds.lastError) ? ('문제: ' + ds.lastError) : '';
+    const driveErr = ds.lastError || ds.lastPullError;
+    msgEl.textContent = (ds.enabled && driveErr) ? ('문제: ' + driveErr) : '';
   }
 
   function setupDriveSettings() {
@@ -8418,9 +8710,11 @@
         await auth.signIn();
         const ds = driveSyncState();
         ds.enabled = true; ds.fileId = ''; ds.folderId = ''; ds.lastError = '';
+        ds.inboxId = ''; ds.boardId = ''; ds.lastPullError = '';
         saveState();
         msgEl.textContent = '보내는 중…';
-        const ok = await syncToDrive(true);
+        const got = await pullFromDrive(true);
+        const ok = await syncToDrive(true) && got >= 0;
         renderDriveSettings();
         if (ok) document.getElementById('drive-msg').textContent = '드라이브의 "교대시간" 폴더에 올렸어요.';
       } catch (e) {
@@ -8428,10 +8722,11 @@
       }
     });
     document.getElementById('btn-drive-now').addEventListener('click', async function () {
-      document.getElementById('drive-msg').textContent = '보내는 중…';
+      document.getElementById('drive-msg').textContent = '주고받는 중…';
+      const got = await pullFromDrive(true); // 먼저 받아서, 받은 것까지 담아 보냄
       const ok = await syncToDrive(true);
       renderDriveSettings();
-      if (ok) document.getElementById('drive-msg').textContent = '보냈어요.';
+      if (ok && got >= 0) document.getElementById('drive-msg').textContent = got ? ('보냈어요. 할 일 ' + got + '개를 받았어요.') : '보냈어요. 새로 받은 할 일은 없어요.';
     });
     document.getElementById('btn-drive-off').addEventListener('click', function () {
       if (!confirm('드라이브 연동을 끌까요? 이미 올라간 파일은 지워지지 않아요.')) return;
@@ -11526,6 +11821,7 @@
   // (날짜가 바뀌었거나 달이 넘어갔을 수 있으니).
   try { setupDriveSettings(); } catch (e) {}
   if (isNativeApp()) {
+    setTimeout(function () { pullFromDrive(false).catch(function () {}); }, 1500);
     setTimeout(function () { try { maybeDailyDriveSync(); } catch (e) {} }, 6000);
     // 앱을 켜 둔 채 자정을 넘긴 경우(2026-11-17) — 다시 화면에 나타날 때
     // 날짜가 바뀌었으면 달력·오늘 탭을 새 날짜 기준으로 다시 그림.
@@ -11543,6 +11839,7 @@
         // 추가하고 바로 체크한 항목은 그 체크가 새로 만들어질 일정 id를 가리킴.
         syncWidgetDatedItems().then(syncWidgetTodayToggles);
         pushAllWidgets();
+        pullFromDrive(false).catch(function () {});
         maybeDailyDriveSync();
         syncWidgetNavTarget();
         if (document.getElementById('inbox-overlay').classList.contains('open')) {
