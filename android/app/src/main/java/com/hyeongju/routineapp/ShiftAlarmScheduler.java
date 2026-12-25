@@ -4,6 +4,10 @@ import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 // 근무 알람 하나를 실제로 예약/취소하는 공통 로직 — 여러 개를 한 번에
 // 예약하는 ShiftAlarmPlugin.scheduleAll()과, 알람 화면에서 "다시 울리기"를
@@ -52,5 +56,36 @@ class ShiftAlarmScheduler {
         );
         am.cancel(operation);
         operation.cancel();
+    }
+
+    // 예약해둔 알람 목록을 저장해두는 자리([{id, epochMillis, shiftName}, ...]) —
+    // 안드로이드는 휴대폰이 꺼졌다 켜지면 AlarmManager 예약을 전부 지우므로,
+    // 다시 걸려면 무엇을 걸어뒀는지 앱이 직접 기억하고 있어야 함(2026-12-26).
+    static final String KEY_SCHEDULED_ITEMS = "shift_alarm_scheduled_items";
+
+    // 저장해둔 알람 중 아직 안 지난 것만 다시 예약함 — 재부팅·앱 업데이트 때
+    // WidgetDayRolloverReceiver가 부름. 같은 id로 걸면 앞의 예약을 덮어쓰므로
+    // 이미 걸려 있어도 두 번 울리지 않음. 지난 알람은 뒤늦게 울리면 안 되므로 건너뜀.
+    // 다시 건 개수를 돌려줌.
+    static int restoreSaved(Context context, long now) {
+        int count = 0;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(ShiftAlarmPlugin.PREFS_NAME, Context.MODE_PRIVATE);
+            JSONArray items = new JSONArray(prefs.getString(KEY_SCHEDULED_ITEMS, "[]"));
+            for (int i = 0; i < items.length(); i++) {
+                try {
+                    JSONObject item = items.getJSONObject(i);
+                    long at = item.getLong("epochMillis");
+                    if (at <= now) continue;
+                    scheduleOne(context, item.getInt("id"), at, item.optString("shiftName", ""));
+                    count++;
+                } catch (Exception e) {
+                    // 이 알람 하나만 건너뛰고 나머지는 계속 진행
+                }
+            }
+        } catch (Exception e) {
+            // 저장된 목록이 깨져 있으면 다음에 앱을 열 때 새로 예약됨
+        }
+        return count;
     }
 }

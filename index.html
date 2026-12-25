@@ -9327,7 +9327,7 @@
     }
   }
 
-  // 오늘부터 앞으로 14일치 근무를 보고, 알람이 켜진 근무유형인 날마다 그 시각을
+  // 오늘부터 앞으로 60일치(SHIFT_ALARM_DAYS) 근무를 보고, 알람이 켜진 근무유형인 날마다 그 시각을
   // 계산해서 네이티브(ShiftAlarmPlugin)에 통째로 넘김 — 예약은 항상 기존 걸
   // 전부 취소하고 새로 까는 방식(네이티브 쪽 scheduleAll()이 그렇게 처리함,
   // 예전 LocalNotifications 방식과 같은 원칙). id는 YYYYMMDD 숫자를 그대로 씀
@@ -9343,6 +9343,10 @@
   // ensureFullScreenIntentIfNeeded 참고) — 껐다 켰다 할 때마다 설정 화면으로
   // 계속 튕겨나가면 성가시니 세션당 한 번으로 제한.
   let _fullScreenIntentChecked = false;
+  // 며칠 앞까지 미리 걸어둘지 — 예전엔 14일이었는데, 앱을 2주 넘게 안 열면 알람이
+  // 조용히 끊겨서 60일로 늘림(2026-12-26). 삼성 기기는 앱 하나에 알람을 500개까지만
+  // 허용하므로 크게 늘리지 말 것.
+  const SHIFT_ALARM_DAYS = 60;
 
   async function scheduleShiftAlarms() {
     if (!isNativeApp()) return;
@@ -9356,7 +9360,7 @@
     const items = [];
     const now = new Date();
     const start = todayMidnight();
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < SHIFT_ALARM_DAYS; i++) {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const dateStr = formatDateStr(d);
       const idx0 = dayIndex0ForDate(dateStr);

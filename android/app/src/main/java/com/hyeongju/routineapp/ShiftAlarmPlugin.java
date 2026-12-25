@@ -41,7 +41,7 @@ public class ShiftAlarmPlugin extends Plugin {
     static final String KEY_VIBRATE_ENABLED = "shift_alarm_vibrate_enabled";
 
     // items: [{id, epochMillis, shiftName}, ...] — 항상 기존에 예약해둔 것부터
-    // 전부 취소하고 새로 깖(JS쪽이 그때그때 "지금 시점에서 앞으로 14일치가
+    // 전부 취소하고 새로 깖(JS쪽이 그때그때 "지금 시점에서 앞으로 60일치가
     // 이렇다"를 통째로 다시 계산해서 넘기는 방식이라, 예약 쪽도 매번 통째로
     // 새로 까는 게 더 확실함 — 예전 LocalNotifications 방식과 같은 원칙).
     @PluginMethod
@@ -63,6 +63,7 @@ public class ShiftAlarmPlugin extends Plugin {
         // 예전엔 JSON 형식 오류만 잡고 있어서, 안드로이드 쪽에서 알람을 실제로
         // 거는 도중 생기는 다른 문제는 그대로 앱을 통째로 죽였을 수 있음.
         JSONArray newIds = new JSONArray();
+        JSONArray newItems = new JSONArray(); // 재부팅 뒤 다시 걸 때 씀(restoreSaved)
         for (int i = 0; i < items.length(); i++) {
             try {
                 JSONObject item = items.getJSONObject(i);
@@ -71,6 +72,10 @@ public class ShiftAlarmPlugin extends Plugin {
                 String shiftName = item.optString("shiftName", "");
                 ShiftAlarmScheduler.scheduleOne(getContext(), id, epochMillis, shiftName);
                 newIds.put(id);
+                newItems.put(new JSONObject()
+                    .put("id", id)
+                    .put("epochMillis", epochMillis)
+                    .put("shiftName", shiftName));
             } catch (Exception e) {
                 // 이 항목 하나만 건너뛰고 나머지는 계속 진행 — 알람 하나가
                 // 문제여도 앱 자체나 다른 알람까지 못 쓰게 되면 안 됨
@@ -80,6 +85,7 @@ public class ShiftAlarmPlugin extends Plugin {
         SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit()
             .putString(KEY_SCHEDULED_IDS, newIds.toString())
+            .putString(ShiftAlarmScheduler.KEY_SCHEDULED_ITEMS, newItems.toString())
             .putBoolean(KEY_SOUND_ENABLED, sound)
             .putBoolean(KEY_VIBRATE_ENABLED, vibrate)
             .apply();
@@ -233,6 +239,9 @@ public class ShiftAlarmPlugin extends Plugin {
         } catch (JSONException e) {
             // 무시 — 저장된 목록이 깨져 있으면 취소할 것도 알 수 없음
         }
-        prefs.edit().putString(KEY_SCHEDULED_IDS, "[]").apply();
+        prefs.edit()
+            .putString(KEY_SCHEDULED_IDS, "[]")
+            .putString(ShiftAlarmScheduler.KEY_SCHEDULED_ITEMS, "[]")
+            .apply();
     }
 }

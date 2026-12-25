@@ -244,6 +244,15 @@ startCardCalDrag/sortTodosForDisplay. 2026-11-17 헤드리스 크롬으로 탭·
   것). renderShiftColorSettings()(근무유형 색 설정)는 이 구분과 무관하게
   계속 둘 다 보여줌 — 색상은 일회성 변경 근무에도 색이 필요하니 그대로
   유지, 알람 목록만 이렇게 분리됨.
+- **60일치 예약 + 재부팅 뒤 다시 걸기(2026-12-26 추가, 1.5.10)**: 예전엔 앱을
+  열 때마다 앞으로 14일치만 걸어서, 앱을 2주 넘게 안 열거나 휴대폰을 껐다
+  켜면(안드로이드가 예약을 전부 지움) 알람이 조용히 끊겼음. ① `SHIFT_ALARM_DAYS`
+  = 60일치를 걸고, ② 건 목록을 `shift_alarm_scheduled_items`에 저장해뒀다가
+  재부팅·앱 업데이트 때 `WidgetDayRolloverReceiver`가
+  `ShiftAlarmScheduler.restoreSaved()`로 아직 안 지난 것만 다시 검. 목록은
+  예약을 바꿀 때마다 통째로 새로 저장하고 전체 취소 때 비움. **한계**: 재부팅
+  뒤에는 화면 잠금을 한 번 풀어야 다시 걸림(BOOT_COMPLETED가 그때 옴). 앱을
+  강제 종료하면 앱을 다시 열 때까지 안 울림. 60일 넘게 앱을 안 열면 끊김.
 - **알림 권한 꺼짐 경고 문구(2026-07-16 추가)**: scheduleShiftAlarms()는
   알림 권한이 없으면(ensureAlarmPermission()이 false) 예약 자체를 조용히
   건너뜀 — 그런데 화면엔 아무 표시가 없어서 "알람을 분명히 켰는데 시간이
