@@ -8341,7 +8341,10 @@
   const DRIVE_BOARD_NAME = '근무와 할 일';
   const DRIVE_SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
   const DRIVE_PULL_GAP_MS = 10 * 1000;
-  const DRIVE_INBOX_TEXT_MAX = 200;
+  const DRIVE_INBOX_TEXT_MAX = 500; // 위젯 입력창이 받는 최대 길이와 같음
+  // 이 앱이 알아듣는 줄 종류 — 내보내는 표의 첫 줄에 적어서, 위젯이 앱이 모르는 줄을
+  // 보내지 않게 함(모르는 줄은 받은 것으로 넘어가고 다시 반영되지 않으므로).
+  const DRIVE_INBOX_OPS = ['add', 'check', 'move', 'shift', 'delete', 'edit'];
   const DRIVE_INBOX_SHIFT_MAX_DAYS = 100; // 근무 변경 한 줄로 바꿀 수 있는 최대 날수(잘못 적은 줄이 달력 전체를 덮지 않게)
 
   function csvCell(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
@@ -8412,7 +8415,7 @@
   }
 
   function buildDriveBoardCsv(payload) {
-    const head = { app: payload.app, schemaVersion: payload.schemaVersion, generatedAt: payload.generatedAt, inbox: payload.inbox };
+    const head = { app: payload.app, schemaVersion: payload.schemaVersion, generatedAt: payload.generatedAt, ops: DRIVE_INBOX_OPS, inbox: payload.inbox };
     return [head].concat(payload.days, [{ unplaced: payload.unplaced }])
       .map(function (o) { return csvCell(JSON.stringify(o)); }).join('\r\n') + '\r\n';
   }
@@ -8521,6 +8524,26 @@
       if (!ev || typeof op.done !== 'boolean') return false;
       if (ev.repeat && !date) return false; // 반복 할 일은 어느 날짜 것인지 있어야 함
       setTodoDone(target, ev.repeat ? 'repeat' : 'once', date, op.done);
+      return true;
+    }
+
+    // 지우기·고치기(1.5.11) — 미배치와 날짜 있는 할 일만. 반복 할 일은 규칙 전체가
+    // 사라지거나 바뀌므로 앱에서만 함.
+    if (op.op === 'delete' || op.op === 'edit') {
+      const inInbox = state.inbox.find(function (it) { return it.id === target; });
+      const item = inInbox || ev;
+      if (!item || (!inInbox && item.repeat)) return false;
+      if (op.op === 'delete') {
+        if (inInbox) state.inbox.splice(state.inbox.indexOf(item), 1);
+        else state.events.splice(state.events.indexOf(item), 1);
+        return true;
+      }
+      if (typeof op.text !== 'string') return false;
+      const edited = parseImportantPrefix(op.text.replace(/\s+/g, ' ').slice(0, DRIVE_INBOX_TEXT_MAX));
+      if (!edited.text) return false;
+      item.text = edited.text;
+      if (edited.important) item.important = true;
+      if (!inInbox) applyAutoTimeSlot(item);
       return true;
     }
 
