@@ -8201,6 +8201,9 @@
   // 사용자 결정) 근무 이름만 보냄. 근무·할 일 계산은 위젯과 같은 함수를 그대로 씀.
   // 네이티브(DriveAuthPlugin)는 로그인·접근 토큰만 담당 — 업로드는 JS가 직접 함.
   const DRIVE_EXPORT_DAYS = 120;
+  // "근무와 할 일" 시트에만 더 담는 지난 날짜(5주) — 스케줄 위젯이 이번 주 지난 요일을
+  // 비워 두지 않게 함(1.5.11). schedule.json은 다른 작업이 "오늘부터"로 읽으므로 그대로 둠.
+  const DRIVE_BOARD_PAST_DAYS = 35;
   const DRIVE_FOLDER_NAME = '교대시간';
   const DRIVE_FILE_NAME = 'schedule.json';
   const DRIVE_MIN_GAP_MS = 60 * 1000;          // 연달아 저장해도 최소 1분 간격
@@ -8219,15 +8222,14 @@
     return state.driveSync;
   }
 
-  // 오늘부터 DRIVE_EXPORT_DAYS일치. generatedAt은 비교에서 빼려고 맨 마지막에 붙임.
-  function buildDriveExportPayload() {
+  // 오늘을 0으로 센 fromDay일부터 toDay일 앞까지의 날짜별 근무와 할 일.
+  function buildDriveDays(fromDay, toDay) {
     const WD = ['일', '월', '화', '수', '목', '금', '토'];
     const todayMid = todayMidnight();
     const hasCycle = !!(state && state.cycleDays && state.baseDate);
     const baseMid = hasCycle ? parseLocalDate(state.baseDate) : null;
     const days = [];
-    const shiftNames = {};
-    for (let i = 0; i < DRIVE_EXPORT_DAYS; i++) {
+    for (let i = fromDay; i < toDay; i++) {
       const d = new Date(todayMid.getFullYear(), todayMid.getMonth(), todayMid.getDate() + i);
       const dateStr = formatDateStr(d);
       let shiftName = '';
@@ -8236,7 +8238,6 @@
         const dayIdx0 = ((diff % state.cycleDays) + state.cycleDays) % state.cycleDays;
         shiftName = getEffectiveShiftName(dateStr, dayIdx0).name || '';
       }
-      if (shiftName) shiftNames[shiftName] = true;
       const holiday = getKoreanHoliday(dateStr);
       let todos = getRepeatTodosForDate(dateStr).map(function (ev) { return { ev: ev, done: isRepeatDoneOn(ev.id, dateStr), repeat: true }; })
         .concat(getEventsForDate(dateStr).map(function (ev) { return { ev: ev, done: isOnetimeDoneOnDate(ev, dateStr), repeat: false }; }));
@@ -8251,6 +8252,14 @@
         })
       });
     }
+    return days;
+  }
+
+  // 오늘부터 DRIVE_EXPORT_DAYS일치. generatedAt은 비교에서 빼려고 맨 마지막에 붙임.
+  function buildDriveExportPayload() {
+    const days = buildDriveDays(0, DRIVE_EXPORT_DAYS);
+    const shiftNames = {};
+    days.forEach(function (x) { if (x.shift) shiftNames[x.shift] = true; });
     const unplaced = (state.inbox || []).map(function (it) {
       const o = { id: it.id, text: it.text };
       if (it.important) o.important = true;
@@ -8416,7 +8425,7 @@
 
   function buildDriveBoardCsv(payload) {
     const head = { app: payload.app, schemaVersion: payload.schemaVersion, generatedAt: payload.generatedAt, ops: DRIVE_INBOX_OPS, inbox: payload.inbox };
-    return [head].concat(payload.days, [{ unplaced: payload.unplaced }])
+    return [head].concat(buildDriveDays(-DRIVE_BOARD_PAST_DAYS, 0), payload.days, [{ unplaced: payload.unplaced }])
       .map(function (o) { return csvCell(JSON.stringify(o)); }).join('\r\n') + '\r\n';
   }
 
